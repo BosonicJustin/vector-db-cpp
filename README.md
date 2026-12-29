@@ -6,10 +6,12 @@ vectors and answers "which vectors are closest to this query?" quickly.
 
 The library covers the core roadmap — SIMD distance kernels, an exact flat
 index, and a full HNSW graph index — plus **two embedders** (a custom TF-IDF
-model and GloVe word embeddings) and **three terminal tools**: an interactive
+model and GloVe word embeddings), **three terminal tools**: an interactive
 CLI (`vdb-cli`), a bulk ingest + search tool (`vdb-ingest`), and a full-screen
-terminal UI (`vdb-ui`). Everything is pure C++ with **zero runtime
-dependencies**. See "Current status & roadmap" below for details.
+terminal UI (`vdb-ui`) — and a **fully custom C++ ColBERT multi-vector search
+stack** (batched BERT inference + MaxSim index, built and searched from the
+command line). Everything is pure C++ with **zero runtime dependencies**. See
+"Current status & roadmap" below for details.
 
 ## Features
 
@@ -30,6 +32,11 @@ dependencies**. See "Current status & roadmap" below for details.
     close under cosine.
   - **GloVe** — loads a pretrained `glove.6B` / word2vec text file and embeds
     a phrase as the mean of its in-vocabulary word vectors (semantic search).
+- **ColBERT multi-vector retrieval** — a fully custom C++ inference engine for
+  `colbertv2.0` (no ONNX Runtime, no Python): BERT forward pass, batched
+  encoding tuned for Apple Silicon (~330 docs/sec), late-interaction MaxSim
+  search, and a persisted multi-vector index. See
+  [`docs/colbert-indexing.md`](docs/colbert-indexing.md).
 - **Terminal tools**:
   - `vdb-cli` — REPL to embed words and search with a live-updating table.
   - `vdb-ingest` — bulk-load a phrase corpus and search it (embedder and index
@@ -40,10 +47,11 @@ dependencies**. See "Current status & roadmap" below for details.
   + GLFW + OpenGL) with a live search bar, a browsable database, and add/delete.
 - **Removals** via tombstones with slot reuse (flat) / graph tombstones (HNSW).
 - **Deterministic** — a fixed RNG seed reproduces identical graphs and results.
-- **Tested** — GoogleTest suite (72 tests) validates SIMD vs. scalar, exact
+- **Tested** — GoogleTest suite (84 tests) validates SIMD vs. scalar, exact
   search vs. an independent brute-force reference, HNSW recall vs. ground
-  truth, TF-IDF, GloVe inference, and UI rendering; everything passes under
-  ASan + UBSan.
+  truth, TF-IDF, GloVe inference, safetensors loading, WordPiece tokenization,
+  the multi-vector index, ColBERT batched-vs-single equivalence, and UI
+  rendering; everything passes under ASan + UBSan.
 
 ## Build
 
@@ -212,6 +220,46 @@ the same tech game interfaces use) + GLFW + OpenGL. ImGui is vendored under
 Flags: `--corpus FILE`, `--model PATH`, `--embedder glove|tfidf`,
 `--hnsw` / `--no-hnsw`, `--topk K`.
 
+## ColBERT multi-vector search (custom C++ inference engine)
+
+A second retrieval stack: **ColBERT** (`colbert-ir/colbertv2.0`) encodes each
+document into *many* 128-d token vectors, and queries match via **late
+interaction** (MaxSim) instead of a single pooled vector — much stronger for
+keyword-sensitive queries. The inference engine is pure C++: safetensors
+weight loader, WordPiece tokenizer, batched BERT forward (Accelerate GEMMs),
+thread-pool encoding, and a persisted multi-vector index.
+
+Download the model once (~420 MB):
+
+```bash
+mkdir -p models/colbertv2
+curl -L -o models/colbertv2/model.safetensors \
+  https://huggingface.co/colbert-ir/colbertv2.0/resolve/main/model.safetensors
+curl -L -o models/colbertv2/vocab.txt \
+  https://huggingface.co/colbert-ir/colbertv2.0/resolve/main/vocab.txt
+```
+
+**Build an index** (no UI — just encodes the corpus, shows live progress +
+throughput, and saves it):
+
+```bash
+./build/tools/vdb-build-index --corpus data/text_100k.txt \
+    --out data/colbert.idx --batch 256 --threads 8
+```
+
+**Search it** (loads the saved index; no rebuild):
+
+```bash
+./build/tools/vdb-search --index data/colbert.idx --corpus data/text_100k.txt
+```
+
+Throughput tuning (batch size, thread count, length bucketing) and the full
+experiment log — what worked and what didn't — live in
+[`docs/colbert-indexing.md`](docs/colbert-indexing.md). On an Apple M4 the
+pipeline peaks at **~330 docs/sec** (≈5 min for 100k docs, 8.3× the sequential
+baseline). Correctness is verified: batched vs. single-doc forwards agree to
+float32 noise (max diff 1.1e-06).
+
 ## Test data (`vdb-genphrases`)
 
 ```bash
@@ -249,16 +297,19 @@ See `examples/basic.cpp` for a complete runnable program.
 
 ```
 include/vdb/   public headers (types, result, distance, indexes, collection,
-               tfidf_embedder, word_embeddings, ui_render)
+               tfidf_embedder, word_embeddings, colbert, multi_vector_index,
+               safetensors, bert_tokenizer, ui_render)
 src/           implementation
 cli/           vdb-cli interactive REPL
 gui/           vdb-gui graphical UI (Dear ImGui + GLFW + OpenGL)
-tools/         vdb-ingest, vdb-ui, vdb-eval, vdb-genphrases
+tools/         vdb-ingest, vdb-ui, vdb-eval, vdb-genphrases, vdb-gentext,
+               vdb-colbert-encode, vdb-encode-corpus, vdb-build-index, vdb-search
+docs/          colbert-indexing.md — pipeline + performance experiment log
 third_party/   vendored dependencies (Dear ImGui, MIT)
 tests/         GoogleTest suite
 examples/      usage example
 data/          sample phrase corpus
-models/        (downloaded) GloVe model — gitignored
+models/        (downloaded) GloVe + ColBERT models — gitignored
 ```
 
 ## Current status & roadmap
@@ -274,15 +325,20 @@ Implemented and tested:
 - [x] `vdb-cli` (TF-IDF REPL), `vdb-ingest` (bulk search), `vdb-ui` (full-screen UI)
 - [x] `vdb-gui` — graphical desktop UI (Dear ImGui + GLFW + OpenGL)
 - [x] `vdb-genphrases` test-data generator + `vdb-eval` benchmark
+- [x] Custom C++ ColBERT engine — safetensors loader, WordPiece tokenizer,
+      batched BERT forward, MaxSim multi-vector index, `vdb-build-index` +
+      `vdb-search` (see `docs/colbert-indexing.md`)
 
 Not yet implemented (future phases):
 
 - [ ] Persistence: write-ahead log, snapshots, memory-mapped segments
+      (multi-vector index save/load is done; WAL/snapshots are not)
 - [ ] Metadata filtering (pre-/post-filter predicates)
 - [ ] Parallel index build and multi-threaded search tuning
-- [ ] Quantization / compression (IVF, Product Quantization)
+      (encoding is parallel + tuned; *search* is still single-threaded brute force)
+- [ ] Quantization / compression (IVF, Product Quantization; int8 ColBERT
+      weights are the next throughput lever)
 - [ ] Compaction to reclaim tombstoned slots
-- [ ] Neural / transformer embedder backend (contextual embeddings, e.g. via ONNX)
 
 ## License
 

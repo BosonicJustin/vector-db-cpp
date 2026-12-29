@@ -17,6 +17,10 @@ add_executable(vdb_tests
   test_tfidf.cpp
   test_word_embeddings.cpp
   test_ui_render.cpp
+  test_safetensors.cpp
+  test_bert_tokenizer.cpp
+  test_multi_vector_index.cpp
+  test_colbert.cpp
 )
 target_link_libraries(vdb_tests PRIVATE vdb GTest::gtest_main)
 

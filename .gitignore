@@ -3,3 +3,6 @@ build-*/
 .cache/
 compile_commands.json
 models/
+# generated large corpora (reproducible via vdb-gentext)
+data/text_100k.txt
+data/colbert.idx

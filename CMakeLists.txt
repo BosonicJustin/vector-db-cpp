@@ -26,9 +26,18 @@ add_library(vdb
   src/collection.cpp
   src/tfidf_embedder.cpp
   src/word_embeddings.cpp
+  src/safetensors.cpp
+  src/bert_tokenizer.cpp
+  src/colbert.cpp
+  src/multi_vector_index.cpp
 )
 target_include_directories(vdb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(vdb PUBLIC cxx_std_20)
+
+if(APPLE)
+  # Accelerate/vecLib BLAS for the ColBERT engine's matmuls (system framework).
+  target_link_libraries(vdb PUBLIC "-framework Accelerate")
+endif()
 
 if(MSVC)
   target_compile_options(vdb PRIVATE /W4)
