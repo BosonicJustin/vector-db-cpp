@@ -1,0 +1,67 @@
+cmake_minimum_required(VERSION 3.20)
+project(vdb VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(VDB_BUILD_TESTS "Build the test suite" ON)
+option(VDB_BUILD_TOOLS "Build benchmark/eval tools" ON)
+option(VDB_BUILD_EXAMPLES "Build examples" ON)
+option(VDB_BUILD_CLI "Build the interactive CLI" ON)
+option(VDB_SANITIZERS "Enable AddressSanitizer + UBSan for tests" OFF)
+option(VDB_NATIVE "Compile with -march=native for best local performance" ON)
+
+# ---------------------------------------------------------------------------
+# Core library
+# ---------------------------------------------------------------------------
+add_library(vdb
+  src/flat_index.cpp
+  src/hnsw_index.cpp
+  src/collection.cpp
+  src/tfidf_embedder.cpp
+  src/word_embeddings.cpp
+)
+target_include_directories(vdb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(vdb PUBLIC cxx_std_20)
+
+if(MSVC)
+  target_compile_options(vdb PRIVATE /W4)
+else()
+  target_compile_options(vdb PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# -march=native lets the compiler emit the best instructions for this machine
+# (notably AVX2/FMA on x86). Guarded so builds never fail on toolchains that
+# do not support it.
+if(VDB_NATIVE AND NOT MSVC)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-march=native" VDB_SUPPORTS_MARCH_NATIVE)
+  if(VDB_SUPPORTS_MARCH_NATIVE)
+    add_compile_options(-march=native)
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Subprojects
+# ---------------------------------------------------------------------------
+if(VDB_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+
+if(VDB_BUILD_TOOLS)
+  add_subdirectory(tools)
+endif()
+
+if(VDB_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
+
+if(VDB_BUILD_CLI)
+  add_subdirectory(cli)
+endif()
