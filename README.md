@@ -36,6 +36,8 @@ dependencies**. See "Current status & roadmap" below for details.
     selectable at startup).
   - `vdb-ui` — full-screen interactive UI for live search / browse.
   - `vdb-genphrases` — generate a themed test corpus.
+- **Graphical UI (`vdb-gui`)** — an elegant, game-style desktop app (Dear ImGui
+  + GLFW + OpenGL) with a live search bar, a browsable database, and add/delete.
 - **Removals** via tombstones with slot reuse (flat) / graph tombstones (HNSW).
 - **Deterministic** — a fixed RNG seed reproduces identical graphs and results.
 - **Tested** — GoogleTest suite (72 tests) validates SIMD vs. scalar, exact
@@ -45,7 +47,10 @@ dependencies**. See "Current status & roadmap" below for details.
 
 ## Build
 
-Requires CMake ≥ 3.20 and a C++20 compiler (clang / GCC / AppleClang).
+Requires CMake ≥ 3.20 and a C++20 compiler (clang / GCC / AppleClang). The
+graphical UI (`vdb-gui`) additionally needs **GLFW** (e.g. `brew install glfw`)
+and an OpenGL driver; if GLFW isn't found, the GUI target is skipped
+automatically.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -60,6 +65,7 @@ Useful options:
 | `VDB_BUILD_TOOLS` | `ON` | Build the tools (`vdb-eval`, `vdb-ingest`, `vdb-ui`, `vdb-genphrases`) |
 | `VDB_BUILD_EXAMPLES` | `ON` | Build the examples |
 | `VDB_BUILD_CLI` | `ON` | Build the interactive `vdb-cli` |
+| `VDB_BUILD_GUI` | `ON` | Build the graphical `vdb-gui` (needs GLFW + OpenGL) |
 | `VDB_SANITIZERS` | `OFF` | Build tests with ASan + UBSan |
 | `VDB_NATIVE` | `ON` | Add `-march=native` for best local speed |
 
@@ -187,6 +193,25 @@ scroll · **Backspace** = edit · **Esc** or **Ctrl-C** = quit.
  Search: ocean ecosystem█
 ```
 
+## Graphical UI (`vdb-gui`)
+
+An elegant, game-style **desktop GUI** built with Dear ImGui (immediate-mode —
+the same tech game interfaces use) + GLFW + OpenGL. ImGui is vendored under
+`third_party/imgui` (MIT), so the only external dependency is GLFW.
+
+```bash
+# Point it at any .txt corpus (one phrase per line) before launching:
+./build/gui/vdb-gui --corpus data/phrases_1k.txt
+```
+
+- **Search bar** with live, ranked results (similarity bars) as you type.
+- **Database panel** — browse everything, click to select, **Add** new items,
+  **Delete** the selected one.
+- Dark theme with a teal accent; the header shows live stats.
+
+Flags: `--corpus FILE`, `--model PATH`, `--embedder glove|tfidf`,
+`--hnsw` / `--no-hnsw`, `--topk K`.
+
 ## Test data (`vdb-genphrases`)
 
 ```bash
@@ -227,7 +252,9 @@ include/vdb/   public headers (types, result, distance, indexes, collection,
                tfidf_embedder, word_embeddings, ui_render)
 src/           implementation
 cli/           vdb-cli interactive REPL
+gui/           vdb-gui graphical UI (Dear ImGui + GLFW + OpenGL)
 tools/         vdb-ingest, vdb-ui, vdb-eval, vdb-genphrases
+third_party/   vendored dependencies (Dear ImGui, MIT)
 tests/         GoogleTest suite
 examples/      usage example
 data/          sample phrase corpus
@@ -245,6 +272,7 @@ Implemented and tested:
 - [x] Custom TF-IDF embedder (hashed character n-grams)
 - [x] GloVe / word2vec embedder (file parsing + sentence inference)
 - [x] `vdb-cli` (TF-IDF REPL), `vdb-ingest` (bulk search), `vdb-ui` (full-screen UI)
+- [x] `vdb-gui` — graphical desktop UI (Dear ImGui + GLFW + OpenGL)
 - [x] `vdb-genphrases` test-data generator + `vdb-eval` benchmark
 
 Not yet implemented (future phases):

@@ -13,6 +13,7 @@ option(VDB_BUILD_TESTS "Build the test suite" ON)
 option(VDB_BUILD_TOOLS "Build benchmark/eval tools" ON)
 option(VDB_BUILD_EXAMPLES "Build examples" ON)
 option(VDB_BUILD_CLI "Build the interactive CLI" ON)
+option(VDB_BUILD_GUI "Build the graphical UI (vdb-gui; requires GLFW + OpenGL)" ON)
 option(VDB_SANITIZERS "Enable AddressSanitizer + UBSan for tests" OFF)
 option(VDB_NATIVE "Compile with -march=native for best local performance" ON)
 
@@ -64,4 +65,17 @@ endif()
 
 if(VDB_BUILD_CLI)
   add_subdirectory(cli)
+endif()
+
+if(VDB_BUILD_GUI)
+  find_package(glfw3 QUIET)
+  find_package(OpenGL QUIET)
+  if(glfw3_FOUND AND OpenGL_FOUND)
+    add_subdirectory(gui)
+  else()
+    message(WARNING
+      "VDB_BUILD_GUI=ON but GLFW and/or OpenGL were not found — skipping "
+      "vdb-gui. Install GLFW (e.g. 'brew install glfw') or configure with "
+      "-DVDB_BUILD_GUI=OFF.")
+  endif()
 endif()
