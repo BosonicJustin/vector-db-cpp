@@ -4,10 +4,12 @@ A small, dependency-light **vector database / approximate nearest neighbor
 (ANN) search library** in modern C++20. It stores fixed-dimensional float
 vectors and answers "which vectors are closest to this query?" quickly.
 
-The implementation covers **Phases 0–2** of the project roadmap (SIMD distance
-kernels, an exact flat index, and a full HNSW graph index), plus a custom
-**TF-IDF embedder** and an interactive **CLI** on top of them. See "Current
-status & roadmap" below for what is and isn't implemented yet.
+The library covers the core roadmap — SIMD distance kernels, an exact flat
+index, and a full HNSW graph index — plus **two embedders** (a custom TF-IDF
+model and GloVe word embeddings) and **three terminal tools**: an interactive
+CLI (`vdb-cli`), a bulk ingest + search tool (`vdb-ingest`), and a full-screen
+terminal UI (`vdb-ui`). Everything is pure C++ with **zero runtime
+dependencies**. See "Current status & roadmap" below for details.
 
 ## Features
 
@@ -22,16 +24,24 @@ status & roadmap" below for what is and isn't implemented yet.
   leftover dimensions.
 - **Cosine handled efficiently** — vectors are L2-normalized on insert so
   cosine similarity reduces to an inner product.
-- **Custom TF-IDF embedder** — a dependency-free text→vector model built from
-  hashed character n-grams with smoothed IDF and L2 normalization. Words that
-  share substrings ("run"/"running") end up close under cosine similarity.
-- **Interactive CLI** — `vdb-cli`: embed words, watch a live-updating table,
-  and search for the closest matches from your terminal.
+- **Two embedders** (both dependency-free):
+  - **TF-IDF** — text→vector from hashed character n-grams with smoothed IDF
+    and L2 normalization; words sharing substrings ("run"/"running") end up
+    close under cosine.
+  - **GloVe** — loads a pretrained `glove.6B` / word2vec text file and embeds
+    a phrase as the mean of its in-vocabulary word vectors (semantic search).
+- **Terminal tools**:
+  - `vdb-cli` — REPL to embed words and search with a live-updating table.
+  - `vdb-ingest` — bulk-load a phrase corpus and search it (embedder and index
+    selectable at startup).
+  - `vdb-ui` — full-screen interactive UI for live search / browse.
+  - `vdb-genphrases` — generate a themed test corpus.
 - **Removals** via tombstones with slot reuse (flat) / graph tombstones (HNSW).
 - **Deterministic** — a fixed RNG seed reproduces identical graphs and results.
-- **Tested** — GoogleTest suite (50 tests) validates SIMD vs. scalar, exact
+- **Tested** — GoogleTest suite (72 tests) validates SIMD vs. scalar, exact
   search vs. an independent brute-force reference, HNSW recall vs. ground
-  truth, and TF-IDF behavior; everything passes under ASan + UBSan.
+  truth, TF-IDF, GloVe inference, and UI rendering; everything passes under
+  ASan + UBSan.
 
 ## Build
 
@@ -47,7 +57,7 @@ Useful options:
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `VDB_BUILD_TESTS` | `ON` | Build the GoogleTest suite |
-| `VDB_BUILD_TOOLS` | `ON` | Build the `vdb_eval` benchmark tool |
+| `VDB_BUILD_TOOLS` | `ON` | Build the tools (`vdb-eval`, `vdb-ingest`, `vdb-ui`, `vdb-genphrases`) |
 | `VDB_BUILD_EXAMPLES` | `ON` | Build the examples |
 | `VDB_BUILD_CLI` | `ON` | Build the interactive `vdb-cli` |
 | `VDB_SANITIZERS` | `OFF` | Build tests with ASan + UBSan |
@@ -61,6 +71,25 @@ ctest --test-dir build --output-on-failure
 ./build/tests/vdb_tests
 ```
 
+## Embedding models
+
+The search tools turn text into vectors with one of two embedders:
+
+- **TF-IDF** — built in, no download, no model file. Used by `vdb-cli`.
+- **GloVe** — a pretrained static word-embedding model. `vdb-ingest` and
+  `vdb-ui` use it by default for semantic search. The model file is **not**
+  committed (it's 163 MB); download it once:
+
+  ```bash
+  mkdir -p models
+  curl -L -o models/glove.6B.50d.txt \
+    https://huggingface.co/datasets/antokun/glove.6B.50d/resolve/main/glove.6B.50d.txt
+  ```
+
+  Tools look for it at `models/glove.6B.50d.txt` by default; override with
+  `--model PATH`. Any GloVe / word2vec-format text file works (each line is
+  `word v1 v2 … vD`).
+
 ## Benchmark / recall sweep
 
 ```bash
@@ -70,10 +99,10 @@ ctest --test-dir build --output-on-failure
 This prints build times plus a recall@k / latency / QPS table as `ef_search`
 varies — the classic recall-vs-speed trade-off curve.
 
-## Interactive CLI
+## Interactive CLI (`vdb-cli`)
 
-`vdb-cli` is a REPL for embedding words and searching them with the TF-IDF
-embedder + exact index:
+A REPL for embedding words and searching them with the TF-IDF embedder + exact
+index:
 
 ```bash
 ./build/cli/vdb-cli
@@ -82,7 +111,6 @@ embedder + exact index:
 ```
 vdb> /embed "running"
 vdb> /embed "runner"
-vdb> /embed "played"
 vdb> /search "runing"        # misspelling still finds "running"
 
 Top matches for "runing":
@@ -121,7 +149,54 @@ Because IDF depends on corpus statistics, all vectors are recomputed whenever
 the corpus changes, so common substrings are progressively down-weighted. The
 resulting vectors are stored in the exact `FlatIndex` with the cosine metric.
 
-## Usage
+## Bulk ingest + search (`vdb-ingest`)
+
+Load a phrase corpus, embed it (GloVe or TF-IDF), index it (HNSW or flat), and
+search — interactively or one-shot. The embedder and index are chosen at
+startup:
+
+```bash
+# Generate a 1000-phrase test corpus, then search it with GloVe + HNSW:
+./build/tools/vdb-genphrases --count 1000 --out data/phrases_1k.txt
+./build/tools/vdb-ingest --input data/phrases_1k.txt --query "travel and adventure"
+```
+
+Flags: `--embedder glove|tfidf`, `--model PATH`, `--hnsw` / `--no-hnsw`,
+`--topk K`, `--dim N` (TF-IDF), and `--query "…"` for a one-shot search (omit
+it for an interactive REPL).
+
+## Terminal UI (`vdb-ui`)
+
+A full-screen, dependency-free UI (raw ANSI — no ncurses) over the same
+database: live search-as-you-type, a browse mode, and similarity bars.
+
+```bash
+./build/tools/vdb-ui                       # interactive (needs a terminal)
+./build/tools/vdb-ui --smoke --no-color    # render one frame to stdout
+```
+
+Keys: **type** = live search · **Tab** = browse all · **Up/Down** = select /
+scroll · **Backspace** = edit · **Esc** or **Ctrl-C** = quit.
+
+```
+ vdb-ui   1000 phrases  ·  glove 50d  ·  hnsw
+ Results for "ocean ecosystem"
+    1. ###########. 0.905  weather habitat ecosystem
+    2. ###########. 0.890  ocean conservation forest
+    3. ###########. 0.887  forest ecosystem
+ Search: ocean ecosystem█
+```
+
+## Test data (`vdb-genphrases`)
+
+```bash
+./build/tools/vdb-genphrases --count 1000 --out data/phrases_1k.txt --seed 42
+```
+
+Generates `N` themed phrases (tech, nature, food, science, …) so they cluster
+by topic — handy for exercising similarity search.
+
+## Usage (library)
 
 ```cpp
 #include "vdb/vdb.h"
@@ -148,12 +223,15 @@ See `examples/basic.cpp` for a complete runnable program.
 ## Project layout
 
 ```
-include/vdb/     public headers (types, result, distance, indexes, collection, tfidf_embedder)
-src/             implementation
-cli/             vdb-cli interactive REPL
-tests/           GoogleTest suite
-tools/           vdb_eval recall/latency harness
-examples/        usage example
+include/vdb/   public headers (types, result, distance, indexes, collection,
+               tfidf_embedder, word_embeddings, ui_render)
+src/           implementation
+cli/           vdb-cli interactive REPL
+tools/         vdb-ingest, vdb-ui, vdb-eval, vdb-genphrases
+tests/         GoogleTest suite
+examples/      usage example
+data/          sample phrase corpus
+models/        (downloaded) GloVe model — gitignored
 ```
 
 ## Current status & roadmap
@@ -165,8 +243,9 @@ Implemented and tested:
 - [x] `HnswIndex` (build, search, removal, deterministic seeding)
 - [x] `Collection` facade over both indexes
 - [x] Custom TF-IDF embedder (hashed character n-grams)
-- [x] Interactive `vdb-cli` (embed / search / live table)
-- [x] Recall/latency evaluation tool
+- [x] GloVe / word2vec embedder (file parsing + sentence inference)
+- [x] `vdb-cli` (TF-IDF REPL), `vdb-ingest` (bulk search), `vdb-ui` (full-screen UI)
+- [x] `vdb-genphrases` test-data generator + `vdb-eval` benchmark
 
 Not yet implemented (future phases):
 
@@ -175,7 +254,7 @@ Not yet implemented (future phases):
 - [ ] Parallel index build and multi-threaded search tuning
 - [ ] Quantization / compression (IVF, Product Quantization)
 - [ ] Compaction to reclaim tombstoned slots
-- [ ] Optional semantic (neural) embedder backend for the CLI
+- [ ] Neural / transformer embedder backend (contextual embeddings, e.g. via ONNX)
 
 ## License
 
