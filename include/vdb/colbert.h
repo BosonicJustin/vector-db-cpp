@@ -59,6 +59,18 @@ class ColBert {
   std::vector<std::vector<std::vector<float>>> encode_batch(
       const std::vector<std::string>& texts) const;
 
+  // Packed batch encode — the "sequence packing" trick. Multiple documents
+  // are concatenated into full-length sequences of `pack_len` tokens, with
+  // block-diagonal attention (each document attends only to its own tokens,
+  // via block-local position ids and per-block attention GEMMs) so the
+  // result is identical to encoding each document alone. This removes the
+  // padding rows the padded batch path computes and discards.
+  //
+  // Blocks longer than `pack_len` fall back to the padded path for the whole
+  // batch (packing needs uniform sequence length for the big GEMMs).
+  std::vector<std::vector<std::vector<float>>> encode_batch_packed(
+      const std::vector<std::string>& texts, int pack_len) const;
+
   // Same, but from an already-tokenized input (used internally + for tests).
   // Also reports which token positions were kept (content tokens), so callers
   // can align vectors to tokens if needed.

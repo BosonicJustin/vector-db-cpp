@@ -75,6 +75,46 @@ TEST(ColBert, BatchedMatchesSingleWithPadding) {
   EXPECT_LT(worst, 1e-2f);  // FP noise from padding + different GEMM blocking
 }
 
+TEST(ColBert, PackedMatchesSingle) {
+  std::unique_ptr<vdb::ColBert> m{load_model()};
+  if (!m) GTEST_SKIP() << "colbert model/vocab not set";
+  // Several short docs so several blocks land in one packed sequence
+  // (block-diagonal attention must keep them independent).
+  const std::vector<std::string> docs = {
+      "the ocean current shapes the coral reef ecosystem",
+      "bread",
+      "a deep learning algorithm trains on large datasets",
+      "mountain rivers carve through the ancient forest at dawn",
+      "bread",
+      "the quick brown fox jumps over the lazy dog near a river",
+      "bread",
+  };
+  std::vector<std::vector<std::vector<float>>> single;
+  for (const auto& d : docs) single.push_back(m->encode(d));
+
+  const auto packed = m->encode_batch_packed(docs, 64);
+  ASSERT_EQ(packed.size(), docs.size());
+  float worst = 0.0f;
+  for (std::size_t i = 0; i < docs.size(); ++i) {
+    ASSERT_EQ(packed[i].size(), single[i].size())
+        << "doc " << i << " token count differs (packed=" << packed[i].size()
+        << " single=" << single[i].size() << ")";
+    worst = std::max(worst, max_abs_diff(single[i], packed[i]));
+  }
+  std::cout << "  packed-vs-single max abs diff: " << worst << "\n";
+  EXPECT_LT(worst, 1e-2f);  // FP noise from different GEMM blocking only
+
+  // Packed must also agree with the padded batch path.
+  const auto batched = m->encode_batch(docs);
+  float worst_pb = 0.0f;
+  for (std::size_t i = 0; i < docs.size(); ++i) {
+    ASSERT_EQ(packed[i].size(), batched[i].size());
+    worst_pb = std::max(worst_pb, max_abs_diff(packed[i], batched[i]));
+  }
+  std::cout << "  packed-vs-padded-batch max abs diff: " << worst_pb << "\n";
+  EXPECT_LT(worst_pb, 1e-2f);
+}
+
 TEST(ColBert, BatchedTokenCounts) {
   std::unique_ptr<vdb::ColBert> m{load_model()};
   if (!m) GTEST_SKIP() << "colbert model/vocab not set";

@@ -385,6 +385,179 @@ std::vector<std::vector<std::vector<float>>> ColBert::encode_batch(
   return result;
 }
 
+std::vector<std::vector<std::vector<float>>> ColBert::encode_batch_packed(
+    const std::vector<std::string>& texts, int pack_len) const {
+  const int H = cfg_.hidden_size;
+  const int I = cfg_.intermediate_size;
+  const int L = cfg_.num_layers;
+  const int heads = cfg_.num_heads;
+  const int dh = H / heads;
+  const int P = cfg_.projection_dim;
+  const std::size_t B = texts.size();
+  std::vector<std::vector<std::vector<float>>> result(B);
+  if (B == 0) return result;
+  if (pack_len <= 0 || pack_len > cfg_.max_position_embeddings)
+    pack_len = cfg_.max_position_embeddings;
+
+  // Tokenize; a block longer than pack_len forces the padded path (packing
+  // needs one uniform sequence length so the big GEMMs stay rectangular).
+  std::vector<Tokenized> toks(B);
+  int max_len = 0;
+  for (std::size_t b = 0; b < B; ++b) {
+    toks[b] = tokenizer_.encode(texts[b], true,
+                                static_cast<std::size_t>(cfg_.max_seq_length));
+    max_len = std::max(max_len, static_cast<int>(toks[b].input_ids.size()));
+  }
+  if (max_len == 0 || max_len > pack_len ||
+      max_len > cfg_.max_position_embeddings) {
+    for (std::size_t b = 0; b < B; ++b) result[b] = encode_tokens(toks[b], nullptr);
+    return result;
+  }
+
+  // Greedy packing: blocks in input order (callers bucket-sort by length),
+  // each pack exactly `pack_len` rows; tail rows are padding.
+  struct Block {
+    std::size_t doc;
+    int off;  // row offset inside the pack
+    int len;
+  };
+  std::vector<std::vector<Block>> packs;
+  std::vector<int> pack_used;
+  {
+    // Bin-pack blocks: sort by length (descending) and first-fit into packs
+    // of `pack_len` rows. First-fit-decreasing fills packs to within ~1
+    // block of full even with mixed lengths (in-order greedy leaves a
+    // ~25-row tail per pack, which cancels the padding savings). Block
+    // order inside a pack is irrelevant: attention is block-diagonal and
+    // extraction is by doc id.
+    std::vector<std::pair<int, std::size_t>> order;  // (len, doc)
+    order.reserve(B);
+    for (std::size_t b = 0; b < B; ++b)
+      order.emplace_back(static_cast<int>(toks[b].input_ids.size()), b);
+    std::sort(order.begin(), order.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& ld : order) {
+      const int len = ld.first;
+      const std::size_t b = ld.second;
+      std::size_t placed = packs.size();
+      for (std::size_t p = 0; p < packs.size(); ++p)
+        if (pack_used[p] + len <= pack_len) {
+          placed = p;
+          break;
+        }
+      if (placed == packs.size()) {
+        packs.emplace_back();
+        pack_used.push_back(0);
+      }
+      packs[placed].push_back(Block{b, pack_used[placed], len});
+      pack_used[placed] += len;
+    }
+  }
+  const std::size_t n_packs = packs.size();
+  const int S = pack_len;
+  const std::size_t N = n_packs * static_cast<std::size_t>(S);
+
+  // Per-thread scratch (weights shared read-only).
+  thread_local std::vector<float> X, Q, K, V, attn, scores, inter, ffn, proj;
+  X.resize(N * H);
+  Q.resize(N * H);
+  K.resize(N * H);
+  V.resize(N * H);
+  attn.resize(N * H);
+  scores.resize(static_cast<std::size_t>(S) * S);
+  inter.resize(N * I);
+  ffn.resize(N * H);
+  proj.resize(N * P);
+
+  // --- embeddings: block tokens at block-local positions; tail = unused ---
+  const int pad = tokenizer_.pad_id();
+  for (std::size_t p = 0; p < n_packs; ++p) {
+    for (const Block& blk : packs[p]) {
+      const auto& ids = toks[blk.doc].input_ids;
+      for (int s = 0; s < blk.len; ++s) {
+        const std::size_t row =
+            static_cast<std::size_t>(p) * S + blk.off + s;
+        const int id = ids[static_cast<std::size_t>(s)];
+        const float* w = word_emb_ + static_cast<std::int64_t>(id) * H;
+        const float* pos = pos_emb_ + static_cast<std::int64_t>(s) * H;
+        float* x = X.data() + row * H;
+        for (int j = 0; j < H; ++j) x[j] = w[j] + pos[j] + type_emb_[j];
+      }
+    }
+  }
+  for (std::size_t r = 0; r < N; ++r)
+    layernorm(X.data() + r * H, emb_ln_w_, emb_ln_b_, H, cfg_.layer_norm_eps);
+
+  const float scale = 1.0f / std::sqrt(static_cast<float>(dh));
+
+  // --- transformer layers: big GEMMs over all N rows ---
+  for (int l = 0; l < L; ++l) {
+    const LayerWeights& W = layers_[static_cast<std::size_t>(l)];
+    linear(X.data(), W.q_w, W.q_b, static_cast<int>(N), H, H, Q.data());
+    linear(X.data(), W.k_w, W.k_b, static_cast<int>(N), H, H, K.data());
+    linear(X.data(), W.v_w, W.v_b, static_cast<int>(N), H, H, V.data());
+
+    // Block-diagonal attention: one len x len GEMM pair per (pack, block,
+    // head). Equivalent to a full S x S masked attention (documents never
+    // see each other) without computing the masked-out blocks.
+    for (std::size_t p = 0; p < n_packs; ++p) {
+      for (const Block& blk : packs[p]) {
+        const float* Qb = Q.data() + (static_cast<std::size_t>(p) * S + blk.off) * H;
+        const float* Kb = K.data() + (static_cast<std::size_t>(p) * S + blk.off) * H;
+        const float* Vb = V.data() + (static_cast<std::size_t>(p) * S + blk.off) * H;
+        float* Ab = attn.data() + (static_cast<std::size_t>(p) * S + blk.off) * H;
+        for (int h = 0; h < heads; ++h) {
+          const int off = h * dh;
+          sgemm_nt(Qb + off, H, Kb + off, H, scores.data(), blk.len, blk.len,
+                   blk.len, dh);
+          for (int i = 0; i < blk.len; ++i) {
+            float* row = scores.data() + static_cast<std::size_t>(i) * blk.len;
+            for (int j = 0; j < blk.len; ++j) row[j] *= scale;
+            softmax(row, blk.len);
+          }
+          sgemm_nn(scores.data(), blk.len, Vb + off, H, Ab + off, H, blk.len,
+                   dh, blk.len);
+        }
+      }
+    }
+
+    linear(attn.data(), W.o_w, W.o_b, static_cast<int>(N), H, H, ffn.data());
+    for (std::size_t r = 0; r < N; ++r) {
+      float* xs = X.data() + r * H;
+      const float* ao = ffn.data() + r * H;
+      for (int j = 0; j < H; ++j) xs[j] += ao[j];
+      layernorm(xs, W.attn_ln_w, W.attn_ln_b, H, cfg_.layer_norm_eps);
+    }
+
+    linear(X.data(), W.inter_w, W.inter_b, static_cast<int>(N), H, I, inter.data());
+    for (std::size_t r = 0; r < inter.size(); ++r) inter[r] = gelu(inter[r]);
+    linear(inter.data(), W.out_w, W.out_b, static_cast<int>(N), I, H, ffn.data());
+    for (std::size_t r = 0; r < N; ++r) {
+      float* xs = X.data() + r * H;
+      const float* fo = ffn.data() + r * H;
+      for (int j = 0; j < H; ++j) xs[j] += fo[j];
+      layernorm(xs, W.out_ln_w, W.out_ln_b, H, cfg_.layer_norm_eps);
+    }
+  }
+
+  // --- projection + per-doc content-token extraction ---
+  linear(X.data(), proj_w_, nullptr, static_cast<int>(N), H, P, proj.data());
+  const auto cls = tokenizer_.cls_id(), sep = tokenizer_.sep_id();
+  for (std::size_t p = 0; p < n_packs; ++p) {
+    for (const Block& blk : packs[p]) {
+      const auto& ids = toks[blk.doc].input_ids;
+      for (int s = 0; s < blk.len; ++s) {
+        const int id = ids[static_cast<std::size_t>(s)];
+        if (id == cls || id == sep || id == pad) continue;
+        const float* src =
+            proj.data() + (static_cast<std::size_t>(p) * S + blk.off + s) * P;
+        result[blk.doc].emplace_back(src, src + P);
+      }
+    }
+  }
+  return result;
+}
+
 }  // namespace vdb
 
 #if defined(VDB_HAVE_ACCELERATE)

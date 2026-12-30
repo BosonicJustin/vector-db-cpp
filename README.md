@@ -261,12 +261,12 @@ that shows, per query token, which document token matched best:
 ./build/gui/vdb-gui --colbert --index data/colbert.idx --corpus data/text_100k.txt
 ```
 
-Throughput tuning (batch size, thread count, length bucketing) and the full
-experiment log — what worked and what didn't — live in
+Throughput tuning (batch size, thread count, sequence packing, length
+bucketing) and the full experiment log — what worked and what didn't — live in
 [`docs/colbert-indexing.md`](docs/colbert-indexing.md). On an Apple M4 the
-pipeline peaks at **~330 docs/sec** (≈5 min for 100k docs, 8.3× the sequential
-baseline). Correctness is verified: batched vs. single-doc forwards agree to
-float32 noise (max diff 1.1e-06).
+pipeline peaks at **~380 docs/sec** (≈4.4 min for 100k docs, 9.7× the
+sequential baseline) using FFD sequence packing with block-diagonal
+attention — packed vectors are bit-identical to single-doc encoding.
 
 ## Test data (`vdb-genphrases`)
 

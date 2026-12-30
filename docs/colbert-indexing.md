@@ -194,6 +194,46 @@ Do **not** set `VECLIB_MAXIMUM_THREADS`; the default (BLAS free to use its
 own pool) wins. (Remaining configs — th=4, batch 128/192 — were lost when
 `build/` was deleted mid-sweep; the trend was already decisive.)
 
+### Experiment 7 — sequence packing (slice docs, mask attention)
+
+The trick: instead of padding every doc to the batch max, concatenate docs
+into full-length sequences (`pack_len`), separated by their `[CLS]…[SEP]`
+boundaries, with a **block-diagonal attention mask** so each doc attends only
+to its own tokens. Implemented as `ColBert::encode_batch_packed(texts,
+pack_len)`:
+
+- blocks = whole doc sequences with **block-local position ids** → the packed
+  result is *bit-identical* to single-doc encoding (verified: max diff = 0);
+- attention runs as per-(pack, block, head) `len×len` GEMMs — mathematically
+  the masked full attention, without computing the masked-out blocks;
+- blocks are bin-packed **first-fit-decreasing** by length.
+
+8000 docs, threads=8:
+
+| config | docs/sec |
+|---|---|
+| padded path + bucketing (Exp 5 peak) | 324 |
+| greedy in-order packing, pack=180 | 320 |
+| FFD packing + bucketing, pack=180 | 342–354 |
+| **FFD packing, bucketing OFF, pack=180** | **374–382** ← new peak |
+
+Two lessons:
+
+1. **Greedy in-order packing leaves a ~25-row tail per pack** with mixed
+   lengths — the tail cancels the padding savings. FFD bin packing fills
+   packs to ~99%.
+2. **Bucketing becomes counterproductive under packing**: uniform-length
+   batches give the packer nothing to mix (uniform 21-token blocks → ~7-row
+   tails), while mixed lengths let FFD fill packs perfectly. Packing
+   *subsumes* bucketing; `vdb-build-index` auto-disables bucketing when
+   `--pack > 0`.
+
+Sweeps around the new peak: batch 512 (370) / 1024 (361) worse; pack 256
+(357) / 320 (370) worse; threads 6 (373) ties, 10 (361) regresses.
+(Measurement hygiene: one early pack=0 reference read 228 — a system process
+(`BTLEServer`, ~99% of one core) was stealing a core. All comparisons here
+used interleaved rounds.)
+
 ### What worked / what didn't — summary
 
 | idea | result | verdict |
@@ -205,15 +245,21 @@ own pool) wins. (Remaining configs — th=4, batch 128/192 — were lost when
 | Length bucketing | 136 → 319 docs/sec | **works (2.34×) — biggest win** |
 | Batch ≥ 512 with bucketing | ≤ 320 docs/sec | doesn't pay — load-balance loss |
 | `VECLIB_MAXIMUM_THREADS=1` (pin BLAS) | 297–306 < 332 | doesn't pay — Accelerate's own pool wins |
-| threads=8, batch=256 | **332 docs/sec** | current peak config |
+| threads=8, batch=256 | **332 docs/sec** | Exp-5 peak (padded path) |
+| Sequence packing, greedy in-order | 320 < 324 | doesn't pay — pack tails eat the gain |
+| Sequence packing (FFD), bucketing off | **374–382 docs/sec** | **works — +14% over Exp 5; new peak** |
 
 ### Current peak
 
 ```
-batch=256, threads=8, bucketing ON  →  ~330 docs/sec
-100k docs  →  ~5.1 min   (vs ~42.6 min sequential baseline = 8.3×)
-index size →  ~985 MB float32  (1.92M token vectors × 128 dims)
+pack=180 (FFD sequence packing), bucketing OFF, batch=256, threads=8
+  →  ~380 docs/sec   (vdb-build-index defaults)
+100k docs  →  ~4.4 min   (vs ~42.6 min sequential baseline = 9.7×)
+index size →  ~985 MB float32  (1.93M token vectors × 128 dims)
 ```
+
+Packed encoding is bit-identical to single-doc encoding (max diff = 0), so
+indices built with packing are interchangeable with the padded path.
 
 ### Search speed
 
@@ -266,8 +312,14 @@ Batching must not change results — verified, not assumed:
 3. **Thread pinning / QoS** — steer libdispatch workers toward the 4 P-cores
    (`thread_policy_set`), may beat the raw 8-thread number on the hybrid layout.
 4. **Batched attention across heads** — per-(b,h) small GEMMs are ~0.5% of
-   total FLOPs (measured shape analysis at seq≈21, batch 256), so this is
-   *not* worth it at these sequence lengths. Deprioritized.
+   total FLOPs at these sequence lengths, and packed block attention already
+   avoids all masked-out work. Not worth it. Deprioritized.
+
+Why the ceiling is near: element-wise passes (softmax/GELU/LayerNorm) move
+~2 GB/s against ~120 GB/s of bandwidth, attention is <1% of FLOPs, padding
+is now ~1% (FFD packing), and Accelerate exposes no int8/fp16 CPU GEMM to
+cut the 418 MB weight stream. The remaining gap to peak fp32 throughput is
+in Accelerate's own sgemm blocking at these shapes, not in our code.
 
 The headroom contract is kept: `encode_batch` (pipeline ↔ engine), `search()`
 (storage ↔ query), and per-doc scoring independence mean quantization,

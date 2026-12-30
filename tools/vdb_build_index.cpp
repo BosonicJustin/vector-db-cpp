@@ -56,7 +56,8 @@ int main(int argc, char** argv) {
   std::size_t limit = 0;  // 0 = encode the whole corpus
   std::size_t batch = 256;
   int threads_opt = 0;
-  bool bucket = true;
+  int bucket_opt = -1;  // -1 = auto: off when packing (FFD handles lengths), on otherwise
+  int pack_len = 180;   // sequence-packing length; 0 = padded batch path
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -76,14 +77,24 @@ int main(int argc, char** argv) {
     } else if (a == "--threads") {
       threads_opt = std::atoi(next());
     } else if (a == "--bucket") {
-      bucket = (std::atoi(next()) != 0);
+      bucket_opt = std::atoi(next());
+    } else if (a == "--pack") {
+      pack_len = std::atoi(next());
     } else if (a == "--help" || a == "-h") {
       std::cout << "Usage: vdb-build-index [--corpus F] [--model P] [--vocab P]\n"
                    "                        [--out INDEX] [--limit N] [--batch B]\n"
-                   "                        [--threads T] [--bucket 0|1]\n";
+                   "                        [--threads T] [--bucket 0|1] [--pack L]\n"
+                   "Defaults: --pack 180 (sequence packing; bucketing auto-off),\n"
+                   "          --batch 256, --threads = hw concurrency.\n"
+                   "--pack 0 falls back to the padded-batch path (bucketing on).\n";
       return 0;
     }
   }
+
+  // Bucketing is only useful for the padded path: with FFD sequence packing
+  // the sort would feed uniform-length blocks to the packer, leaving a
+  // ~7-row tail per pack (measured slower). Auto-off when packing.
+  const bool bucket = bucket_opt >= 0 ? (bucket_opt != 0) : (pack_len <= 0);
 
   // --- read corpus ---
   std::vector<std::string> texts;
@@ -125,6 +136,7 @@ int main(int argc, char** argv) {
 
   std::cout << "Building ColBERT index: " << N << " docs, batch=" << batch
             << ", threads=" << nthreads << ", bucketing=" << (bucket ? "on" : "off")
+            << ", pack=" << (pack_len > 0 ? std::to_string(pack_len) : std::string("off"))
             << "\n";
 
   // --- model ---
@@ -146,7 +158,8 @@ int main(int argc, char** argv) {
         std::vector<std::string> chunk;
         chunk.reserve(bidx.size());
         for (std::size_t oi : bidx) chunk.push_back(texts[oi]);
-        auto mvs = colbert.encode_batch(chunk);
+        auto mvs = pack_len > 0 ? colbert.encode_batch_packed(chunk, pack_len)
+                                : colbert.encode_batch(chunk);
         for (std::size_t j = 0; j < mvs.size(); ++j)
           encoded[bidx[j]] = std::move(mvs[j]);
         done.fetch_add(bidx.size());
