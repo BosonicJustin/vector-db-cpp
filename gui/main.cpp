@@ -546,6 +546,7 @@ void setup_style(const Theme& th) {
 
 void build_header(App& app, Ui& ui, const Theme& th) {
   const ImVec2 tp = ImGui::GetCursorScreenPos();
+  constexpr float kRowH = 38.0f;  // reserved height of the header row
   ImDrawList* dl = ImGui::GetWindowDrawList();
   // Logo: accent dot with a soft ring.
   dl->AddCircleFilled(ImVec2(tp.x + 8.0f, tp.y + 12.0f), 6.5f, col_u32(th.accent));
@@ -588,8 +589,13 @@ void build_header(App& app, Ui& ui, const Theme& th) {
   float target_x = max_x - total - 6.0f;  // small breathing margin at the edge
   const float min_x = ImGui::GetCursorPosX() + 16.0f;
   if (target_x < min_x) target_x = min_x;
-  ImGui::SetCursorPosX(target_x);
-  for (const auto& p : pills) pill(p.c_str());
+  // Draw the pills at a fixed y inside the reserved row, then move the cursor
+  // below the row — otherwise the panels that follow start on top of the
+  // header and cover the pills.
+  ImGui::SetCursorScreenPos(ImVec2(target_x, tp.y + 3.0f));
+  for (const auto& p : pills) pill(p.c_str(), 0.0f);
+  ImGui::SetCursorScreenPos(
+      ImVec2(ImGui::GetCursorStartPos().x, tp.y + kRowH));
 }
 
 // ---------------------------------------------------------------------------
