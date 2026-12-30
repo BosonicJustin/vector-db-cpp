@@ -12,6 +12,7 @@
 #include <vdb/colbert.h>
 #include <vdb/multi_vector_index.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -97,8 +98,15 @@ int main(int argc, char** argv) {
     if (q == "/quit" || q == "/exit" || q == "/q") break;
 
     const auto qv = colbert.encode(q);  // multi-vector query
-    const auto hits = index.search(qv, topk);
-    std::cout << "Top " << hits.size() << " matches for \"" << q << "\":\n";
+    const auto t_search = std::chrono::steady_clock::now();
+    const auto hits = index.search(qv, topk);  // parallel MaxSim
+    const double search_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                  t_search)
+            .count();
+    std::cout << "Top " << hits.size() << " matches for \"" << q
+              << "\"  (" << search_ms << " ms over " << index.num_docs()
+              << " docs):\n";
     for (std::size_t i = 0; i < hits.size(); ++i) {
       const auto& h = hits[i];
       const std::string text =

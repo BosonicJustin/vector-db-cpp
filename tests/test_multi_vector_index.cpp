@@ -96,6 +96,45 @@ TEST(MultiVectorIndex, BasicSearchAndOrdering) {
   EXPECT_FLOAT_EQ(h[1].score, 0.0f);
 }
 
+TEST(MultiVectorIndex, ParallelSearchMatchesSequential) {
+  const std::size_t dim = 16, ndocs = 500;
+  std::mt19937 rng(7);
+  std::normal_distribution<float> nd(0.0f, 1.0f);
+
+  MultiVectorIndex idx(dim);
+  for (std::size_t d = 0; d < ndocs; ++d) {
+    const std::size_t ntok = 1 + (rng() % 8);
+    std::vector<std::vector<float>> doc;
+    for (std::size_t t = 0; t < ntok; ++t) {
+      std::vector<float> v(dim);
+      for (auto& x : v) x = nd(rng);
+      doc.push_back(v);
+    }
+    idx.add_document(doc);
+  }
+  std::vector<std::vector<float>> query;
+  for (std::size_t t = 0; t < 5; ++t) {
+    std::vector<float> v(dim);
+    for (auto& x : v) x = nd(rng);
+    query.push_back(v);
+  }
+
+  const auto seq = idx.search(query, 25, 1);
+  const auto par = idx.search(query, 25, 8);
+  ASSERT_EQ(seq.size(), par.size());
+  for (std::size_t i = 0; i < seq.size(); ++i) {
+    EXPECT_EQ(par[i].doc, seq[i].doc) << "rank " << i;
+    EXPECT_FLOAT_EQ(par[i].score, seq[i].score) << "rank " << i;
+  }
+  // Default-threads overload must agree too.
+  const auto def = idx.search(query, 25);
+  ASSERT_EQ(def.size(), seq.size());
+  for (std::size_t i = 0; i < seq.size(); ++i) {
+    EXPECT_EQ(def[i].doc, seq[i].doc);
+    EXPECT_FLOAT_EQ(def[i].score, seq[i].score);
+  }
+}
+
 TEST(MultiVectorIndex, WrongDimThrows) {
   MultiVectorIndex idx(3);
   EXPECT_THROW(idx.add_document({{1, 0}}), std::runtime_error);

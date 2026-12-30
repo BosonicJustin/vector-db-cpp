@@ -215,6 +215,35 @@ batch=256, threads=8, bucketing ON  →  ~330 docs/sec
 index size →  ~985 MB float32  (1.92M token vectors × 128 dims)
 ```
 
+### Search speed
+
+MaxSim search over the 100k index is **parallel** (per-document scoring is
+independent — the headroom contract paying off) **and SIMD** (the dispatched
+`vdb::distance::dot` kernel). Measured with `vdb-search` on the 945 MB index:
+
+```
+Top 5 matches for "ocean current coral reef"  (17.6 ms over 100000 docs)
+```
+
+(~60× faster than the original scalar single-threaded scan; results are
+bit-identical to the sequential path — verified by the
+`MultiVectorIndex.ParallelSearchMatchesSequential` test.)
+
+### Graphical UI
+
+`vdb-gui --colbert` opens a desktop UI over the pre-built index:
+
+```bash
+./build/gui/vdb-gui --colbert --index data/colbert.idx --corpus data/text_100k.txt
+```
+
+- Search bar (Enter) → async MaxSim search off the UI thread (the window
+  never freezes; ~18 ms per query on 100k docs).
+- Click a result → **token-alignment view**: for every query token, its
+  best-matching document token and similarity — the multi-vector
+  representation made visible (late interaction, literally).
+- Header shows live index stats (docs, token vectors, dim).
+
 ## Correctness guarantees
 
 Batching must not change results — verified, not assumed:

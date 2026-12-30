@@ -50,8 +50,15 @@ class MultiVectorIndex {
   std::size_t add_document_flat(const float* vectors, std::size_t count);
 
   // Brute-force MaxSim top-k. `query` is a set of dim_-dim token vectors.
+  // Runs on hardware_concurrency worker threads (per-document scoring is
+  // independent). Results are deterministic: equal scores break by doc id.
   std::vector<MvHit> search(const std::vector<std::vector<float>>& query,
                             std::size_t k) const;
+
+  // Same, with an explicit worker-thread count (0 = hardware concurrency).
+  // threads=1 is the sequential reference path; both give identical results.
+  std::vector<MvHit> search(const std::vector<std::vector<float>>& query,
+                            std::size_t k, std::size_t threads) const;
 
   // Read-only access to a document's token vectors (for re-rank / debugging).
   // Returns a pointer to the first vector + the count.

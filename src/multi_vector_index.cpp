@@ -1,13 +1,54 @@
 #include "vdb/multi_vector_index.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <thread>
+
+#include "vdb/distance.h"
 
 namespace vdb {
+
+namespace {
+
+// MaxSim score of a single document's token-vector block. Uses the dispatched
+// SIMD dot kernel (NEON / AVX2 / scalar).
+float score_doc(const std::vector<std::vector<float>>& query, const float* dstart,
+                std::size_t dcount, std::size_t dim) {
+  if (dcount == 0) return -std::numeric_limits<float>::infinity();
+  float score = 0.0f;
+  for (const auto& qv : query) {
+    float best = -std::numeric_limits<float>::infinity();
+    for (std::size_t j = 0; j < dcount; ++j) {
+      const float d = distance::dot(qv.data(), dstart + j * dim, dim);
+      if (d > best) best = d;
+    }
+    score += best;
+  }
+  return score;
+}
+
+// Deterministic top-k: score desc, then doc id asc for ties.
+std::vector<MvHit> top_k(std::vector<MvHit> hits, std::size_t k) {
+  const std::size_t kk = std::min(k, hits.size());
+  auto cmp = [](const MvHit& a, const MvHit& b) {
+    if (a.score != b.score) return a.score > b.score;
+    return a.doc < b.doc;
+  };
+  if (kk < hits.size()) {
+    std::nth_element(hits.begin(),
+                     hits.begin() + static_cast<std::ptrdiff_t>(kk - 1), hits.end(), cmp);
+  }
+  std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(kk), cmp);
+  hits.resize(kk);
+  return hits;
+}
+
+}  // namespace
 
 MultiVectorIndex::MultiVectorIndex(std::size_t dim) : dim_(dim) {
   if (dim == 0) throw std::runtime_error("MultiVectorIndex: dim must be > 0");
@@ -51,44 +92,59 @@ void MultiVectorIndex::get_document(std::size_t doc, const float** data,
 
 std::vector<MvHit> MultiVectorIndex::search(
     const std::vector<std::vector<float>>& query, std::size_t k) const {
+  return search(query, k, 0);
+}
+
+std::vector<MvHit> MultiVectorIndex::search(
+    const std::vector<std::vector<float>>& query, std::size_t k,
+    std::size_t threads) const {
   std::vector<MvHit> hits;
   if (query.empty() || k == 0 || num_docs() == 0) return hits;
 
-  const float neg_inf = -std::numeric_limits<float>::infinity();
-  hits.reserve(num_docs());
+  const std::size_t nd = num_docs();
+  unsigned hw = std::thread::hardware_concurrency();
+  std::size_t T = threads > 0 ? threads : (hw ? hw : 1u);
+  if (T > nd) T = nd;
 
-  // Per-document scoring is independent — the loop body is the unit a threaded
-  // or pruned (HNSW-over-tokens) implementation would parallelize / skip.
-  for (std::size_t doc = 0; doc < num_docs(); ++doc) {
-    const float* dstart = data_.data() + doc_offsets_[doc] * dim_;
-    const std::size_t dcount = doc_counts_[doc];
-    if (dcount == 0) {
-      hits.push_back(MvHit{doc, neg_inf});
-      continue;
+  if (T <= 1) {
+    // Sequential reference path.
+    hits.reserve(nd);
+    for (std::size_t doc = 0; doc < nd; ++doc) {
+      const float* dstart = data_.data() + doc_offsets_[doc] * dim_;
+      hits.push_back(
+          MvHit{doc, score_doc(query, dstart, doc_counts_[doc], dim_)});
     }
-    float score = 0.0f;
-    for (const auto& qv : query) {
-      float best = neg_inf;
-      for (std::size_t j = 0; j < dcount; ++j) {
-        const float* dv = dstart + j * dim_;
-        float dot = 0.0f;
-        for (std::size_t t = 0; t < dim_; ++t) dot += qv[t] * dv[t];
-        if (dot > best) best = dot;
+    return top_k(std::move(hits), k);
+  }
+
+  // Parallel: workers pull contiguous blocks of documents off a shared
+  // counter and score them; the per-doc hits are merged exactly afterwards.
+  // (Per-document scores are deterministic, so the merge is reproducible.)
+  std::vector<std::vector<MvHit>> local(T);
+  std::atomic<std::size_t> next_doc(0);
+  const std::size_t block = std::max<std::size_t>(1, nd / (T * 4));
+
+  std::vector<std::thread> pool;
+  pool.reserve(T);
+  for (std::size_t t = 0; t < T; ++t) {
+    pool.emplace_back([&, t]() {
+      std::vector<MvHit>& mine = local[t];
+      for (std::size_t b = next_doc.fetch_add(block); b < nd;
+           b = next_doc.fetch_add(block)) {
+        const std::size_t end = std::min(b + block, nd);
+        for (std::size_t doc = b; doc < end; ++doc) {
+          const float* dstart = data_.data() + doc_offsets_[doc] * dim_;
+          mine.push_back(
+              MvHit{doc, score_doc(query, dstart, doc_counts_[doc], dim_)});
+        }
       }
-      score += best;
-    }
-    hits.push_back(MvHit{doc, score});
+    });
   }
+  for (auto& th : pool) th.join();
 
-  const std::size_t kk = std::min(k, hits.size());
-  auto by_score_desc = [](const MvHit& a, const MvHit& b) { return a.score > b.score; };
-  if (kk < hits.size()) {
-    std::nth_element(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(kk - 1),
-                     hits.end(), by_score_desc);
-  }
-  std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(kk), by_score_desc);
-  hits.resize(kk);
-  return hits;
+  hits.reserve(nd);
+  for (auto& v : local) hits.insert(hits.end(), v.begin(), v.end());
+  return top_k(std::move(hits), k);
 }
 
 void MultiVectorIndex::save(const std::string& path) const {

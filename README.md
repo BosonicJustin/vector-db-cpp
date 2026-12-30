@@ -253,6 +253,14 @@ throughput, and saves it):
 ./build/tools/vdb-search --index data/colbert.idx --corpus data/text_100k.txt
 ```
 
+**Or explore it graphically** — `vdb-gui --colbert` opens a desktop UI with
+async MaxSim search (~18 ms/query on 100k docs) and a token-alignment view
+that shows, per query token, which document token matched best:
+
+```bash
+./build/gui/vdb-gui --colbert --index data/colbert.idx --corpus data/text_100k.txt
+```
+
 Throughput tuning (batch size, thread count, length bucketing) and the full
 experiment log — what worked and what didn't — live in
 [`docs/colbert-indexing.md`](docs/colbert-indexing.md). On an Apple M4 the
@@ -335,7 +343,8 @@ Not yet implemented (future phases):
       (multi-vector index save/load is done; WAL/snapshots are not)
 - [ ] Metadata filtering (pre-/post-filter predicates)
 - [ ] Parallel index build and multi-threaded search tuning
-      (encoding is parallel + tuned; *search* is still single-threaded brute force)
+      (encoding is parallel + tuned; MaxSim search is now parallel + SIMD —
+      ~18 ms/query on 100k docs; ANN/pruned search still open)
 - [ ] Quantization / compression (IVF, Product Quantization; int8 ColBERT
       weights are the next throughput lever)
 - [ ] Compaction to reclaim tombstoned slots
