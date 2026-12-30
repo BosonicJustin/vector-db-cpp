@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <iostream>
 #include <random>
 #include <set>
 #include <string>
@@ -105,7 +106,10 @@ int main(int argc, char** argv) {
   flat.reserve(args.n);
   auto t0 = clock::now();
   for (std::size_t i = 0; i < args.n; ++i) {
-    flat.insert(i, data.data() + i * args.d);
+    if (!flat.insert(i, data.data() + i * args.d).has_value()) {
+      std::cerr << "vdb-eval: flat insert failed\n";
+      return 1;
+    }
   }
   auto t1 = clock::now();
   const double flat_build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -132,7 +136,10 @@ int main(int argc, char** argv) {
 
   auto h0 = clock::now();
   for (std::size_t i = 0; i < args.n; ++i) {
-    hnsw.insert(i, data.data() + i * args.d);
+    if (!hnsw.insert(i, data.data() + i * args.d).has_value()) {
+      std::cerr << "vdb-eval: hnsw insert failed\n";
+      return 1;
+    }
   }
   auto h1 = clock::now();
   const double hnsw_build_ms = std::chrono::duration<double, std::milli>(h1 - h0).count();

@@ -47,7 +47,7 @@ command line). Everything is pure C++ with **zero runtime dependencies**. See
   + GLFW + OpenGL) with a live search bar, a browsable database, and add/delete.
 - **Removals** via tombstones with slot reuse (flat) / graph tombstones (HNSW).
 - **Deterministic** — a fixed RNG seed reproduces identical graphs and results.
-- **Tested** — GoogleTest suite (84 tests) validates SIMD vs. scalar, exact
+- **Tested** — GoogleTest suite (86 tests) validates SIMD vs. scalar, exact
   search vs. an independent brute-force reference, HNSW recall vs. ground
   truth, TF-IDF, GloVe inference, safetensors loading, WordPiece tokenization,
   the multi-vector index, ColBERT batched-vs-single equivalence, and UI
@@ -218,7 +218,8 @@ the same tech game interfaces use) + GLFW + OpenGL. ImGui is vendored under
 - Dark theme with a teal accent; the header shows live stats.
 
 Flags: `--corpus FILE`, `--model PATH`, `--embedder glove|tfidf`,
-`--hnsw` / `--no-hnsw`, `--topk K`.
+`--hnsw` / `--no-hnsw`, `--topk K`. Add `--colbert --index PATH` for the
+multi-vector (ColBERT) mode described below.
 
 ## ColBERT multi-vector search (custom C++ inference engine)
 

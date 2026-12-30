@@ -544,7 +544,7 @@ void setup_style(const Theme& th) {
 // Header
 // ---------------------------------------------------------------------------
 
-void build_header(App& app, Ui& ui, const Theme& th) {
+void build_header(App& app, const Theme& th) {
   const ImVec2 tp = ImGui::GetCursorScreenPos();
   constexpr float kRowH = 38.0f;  // reserved height of the header row
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -926,7 +926,7 @@ void build_ui(App& app, Ui& ui) {
                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                    ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-  build_header(app, ui, th);
+  build_header(app, th);
   ImGui::Separator();
   ImGui::Spacing();
 

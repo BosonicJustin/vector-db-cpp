@@ -1,5 +1,7 @@
-// vdb-encode-corpus — encode a text corpus into ColBERT multi-vectors, build
-// the multi-vector index, and report throughput.
+// vdb-encode-corpus — encoding-throughput harness: sweeps batch size, thread
+// count and bucketing against the padded-batch path (ColBert::encode_batch).
+// For production index builds use vdb-build-index, whose defaults add
+// sequence packing (the current throughput peak).
 //
 // Optimization levers (measured against each other):
 //   --batch B    docs per batched forward (big GEMMs amortize the weights)

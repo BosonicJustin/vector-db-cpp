@@ -13,9 +13,11 @@
 // framework, not a third-party dependency); a portable scalar fallback is
 // compiled in otherwise.
 //
-// Scope of this first version: correct single-sequence encoding (no batching /
-// padding yet). Throughput work (batching, threading, packing) is a separate,
-// experiment-driven phase.
+// The engine is throughput-tuned end to end (experiment log:
+// docs/colbert-indexing.md): real batched forward (encode_batch), sequence
+// packing with block-diagonal attention (encode_batch_packed), reentrant
+// thread-safe encode paths (read-only weights + thread-local scratch), and
+// Accelerate/vecLib GEMMs with a portable scalar fallback.
 
 #include <cstdint>
 #include <memory>
@@ -53,9 +55,9 @@ class ColBert {
   // raw linear projections (ColBERT scores with dot products, not cosine).
   std::vector<std::vector<float>> encode(const std::string& text) const;
 
-  // Batch encode. This is the interface the ingest pipeline calls, so a
-  // batched / multithreaded engine can be substituted later for throughput
-  // without touching callers. v1 simply loops `encode`.
+  // Batched forward: pads to the batch max with a padding mask. Thread-safe
+  // (read-only weights + thread-local scratch); the ingest pipeline drives it
+  // from a thread pool. For maximum throughput prefer encode_batch_packed.
   std::vector<std::vector<std::vector<float>>> encode_batch(
       const std::vector<std::string>& texts) const;
 

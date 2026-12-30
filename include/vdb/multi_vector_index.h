@@ -8,7 +8,9 @@
 //
 // This index stores every token vector of every document in ONE flat,
 // contiguous float buffer, with each document recorded as a (offset, count)
-// range. Search is brute-force MaxSim — the correct reference implementation.
+// range. Search is exact brute-force MaxSim — parallel (per-document
+// scoring is independent), SIMD (dispatched dot kernels) and deterministic
+// (ties break by doc id).
 //
 // Throughput-headroom design (so later optimization is a swap, not a rewrite):
 //   - Flat buffer + ranges: cache-friendly scans, no per-vector allocation.

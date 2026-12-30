@@ -30,9 +30,6 @@ namespace {
 
 bool g_color = true;
 
-std::string green(const std::string& s) {
-  return g_color ? "\033[32m" + s + "\033[0m" : s;
-}
 std::string cyan(const std::string& s) {
   return g_color ? "\033[36m" + s + "\033[0m" : s;
 }
@@ -322,6 +319,7 @@ class Cli {
         highlight = i;
       }
     }
+    table.highlight_row = highlight;  // color the just-embedded word's row
     std::cout << "\n" << bold("Database") << " (" << embedder_->size()
               << " words, dim=" << embedder_->dimension() << "):\n";
     std::cout << render_table(table) << "\n";

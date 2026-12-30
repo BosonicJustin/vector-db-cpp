@@ -35,9 +35,12 @@ Accelerate `cblas_sgemm` (system framework; scalar fallback otherwise).
 ```bash
 ./build/tools/vdb-build-index \
     --corpus data/text_100k.txt \
-    --out     data/colbert.idx \
-    --batch   256 --threads 8
+    --out     data/colbert.idx
 ```
+
+The defaults are the measured peak config (sequence packing on, bucketing
+auto-off, batch 256, threads = all cores); pass `--pack 0` for the older
+padded-batch path, or override `--batch` / `--threads` to sweep.
 
 Flags:
 
@@ -50,7 +53,8 @@ Flags:
 | `--limit N` | 0 (all) | only encode the first N docs |
 | `--batch B` | 256 | docs per batched forward (measured optimum) |
 | `--threads T` | hw concurrency | worker threads (measured optimum ≈ 8) |
-| `--bucket 0\|1` | 1 | length bucketing (keep it on — see below) |
+| `--pack L` | 180 | sequence-packing length (FFD); 0 = padded-batch path |
+| `--bucket 0\|1` | auto | length bucketing; auto-**off** when packing (FFD prefers mixed lengths) |
 
 Shows a live progress bar with percent, doc count, **docs/sec** and ETA, then
 a summary (encode time, throughput, token-vector count, index file size).
@@ -297,8 +301,10 @@ Batching must not change results — verified, not assumed:
 - batch-of-1 vs single-doc forward: **max abs diff = 0** (bitwise identical)
 - padded batch (mixed lengths) vs single forwards: **max abs diff = 1.13e-06**
   (float32 reduction-order noise only)
-- Test suite: **84 tests** (`ctest`), including 3 env-gated ColBert tests
-  (`VDB_COLBERT_MODEL`, `VDB_COLBERT_VOCAB`) that check the above.
+- Test suite: **86 tests** (`ctest`), including 4 env-gated ColBert tests
+  (`VDB_COLBERT_MODEL`, `VDB_COLBERT_VOCAB`): batch-of-1 == single (diff 0),
+  padded batch == single (1.13e-06), packed == single (diff 0, bitwise), and
+  packed == padded-batch (1.13e-06).
 - Scores are raw dot products (ColBERT convention — token vectors are *not*
   L2-normalized); MaxSim = max over doc tokens, summed over query tokens.
 

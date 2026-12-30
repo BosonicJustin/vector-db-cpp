@@ -2,9 +2,11 @@
 // corpus. Shows live progress + throughput. No UI, no search — just build &
 // save, so a running database can load the index afterwards.
 //
-// Pipeline: bucket docs by length (minimal padding) -> batched encoder
-// (ColBert::encode_batch) across a thread pool -> append to MultiVectorIndex ->
-// save to disk.
+// Pipeline (defaults = measured peak, see docs/colbert-indexing.md):
+//   sequence packing (FFD bin-pack docs into full-length sequences with
+//   block-diagonal attention; bucketing auto-off) -> packed/batched encoder
+//   across a thread pool -> append to MultiVectorIndex -> save to disk.
+//   --pack 0 falls back to the padded-batch path with length bucketing.
 //
 // Usage:
 //   vdb-build-index [--corpus F] [--model P] [--vocab P] [--out INDEX]
@@ -207,6 +209,8 @@ int main(int argc, char** argv) {
     std::cerr << "error saving index: " << e.what() << "\n";
     return 1;
   }
+  const double index_secs =
+      std::chrono::duration<double>(clock::now() - t1).count();
   const double total_secs = std::chrono::duration<double>(clock::now() - t0).count();
 
   std::ifstream sz(out, std::ios::binary);
@@ -219,6 +223,7 @@ int main(int argc, char** argv) {
             << ")\n"
             << "  encode time    : " << encode_secs << " s\n"
             << "  throughput     : " << (N / encode_secs) << " docs/sec\n"
+            << "  index build    : " << index_secs << " s\n"
             << "  total time     : " << total_secs << " s\n"
             << "  saved index    : " << out << "  (~" << file_mb << " MB)\n";
   return 0;
