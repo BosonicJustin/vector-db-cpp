@@ -269,6 +269,41 @@ pipeline peaks at **~380 docs/sec** (≈4.4 min for 100k docs, 9.7× the
 sequential baseline) using FFD sequence packing with block-diagonal
 attention — packed vectors are bit-identical to single-doc encoding.
 
+## HTTP server & Python SDK
+
+The C++ core exposes a C ABI (`include/vdb/vdb_capi.h`) and builds as a
+shared library; the `python/` package binds it with **ctypes (stdlib only)**
+and ships a REST server and a thin client SDK — no third-party dependencies
+on either side.
+
+```bash
+cmake --build build --target vdb_shared
+
+# serve the pre-built index (searches happen in C++, ~18 ms/query on 100k)
+PYTHONPATH=python python3 -m vdbpy.server \
+    --index data/colbert.idx --corpus data/text_100k.txt --port 8377
+```
+
+```bash
+curl -s localhost:8377/search -d '{"query":"ocean coral reef","k":5}'
+curl -s localhost:8377/search -d '{"query":"ocean","k":5,"hybrid":true}'   # BM25 + MaxSim (RRF)
+curl -s localhost:8377/documents -d '{"text":"...","meta":{"tier":"gold"}}'
+curl -s -X DELETE localhost:8377/documents/42
+```
+
+```python
+from vdbpy.client import VdbClient
+c = VdbClient(port=8377)
+c.search("ocean coral", k=5, filter=[["tier", "gold", "eq"]])
+c.add("the ocean current shapes the coral reef", meta={"tier": "gold"})
+```
+
+Hybrid search fuses lexical **BM25** (`src/bm25.cpp`, Okapi k1/b) with
+multi-vector MaxSim via reciprocal-rank fusion. Tombstone deletes and
+per-document metadata filtering are end-to-end features (index format
+`VDBMVX2`, backward-compatible with `VDBMVX1`). E2E suite:
+`python3 python/tests/test_e2e.py` (6 tests).
+
 ## Test data (`vdb-genphrases`)
 
 ```bash
@@ -313,7 +348,9 @@ cli/           vdb-cli interactive REPL
 gui/           vdb-gui graphical UI (Dear ImGui + GLFW + OpenGL)
 tools/         vdb-ingest, vdb-ui, vdb-eval, vdb-genphrases, vdb-gentext,
                vdb-colbert-encode, vdb-encode-corpus, vdb-build-index, vdb-search
+python/        vdbpy — ctypes bindings, HTTP server, client SDK (stdlib only)
 docs/          colbert-indexing.md — pipeline + performance experiment log
+               production-readiness.md — gap analysis + roadmap to production
 third_party/   vendored dependencies (Dear ImGui, MIT)
 tests/         GoogleTest suite
 examples/      usage example
@@ -337,6 +374,12 @@ Implemented and tested:
 - [x] Custom C++ ColBERT engine — safetensors loader, WordPiece tokenizer,
       batched BERT forward, MaxSim multi-vector index, `vdb-build-index` +
       `vdb-search` (see `docs/colbert-indexing.md`)
+- [x] FFD sequence packing + block-diagonal attention (bit-identical output,
+      ~380 docs/sec peak)
+- [x] Tombstone deletes, per-doc metadata, filtered search (`VDBMVX2`)
+- [x] BM25 + MaxSim hybrid ranking (reciprocal-rank fusion)
+- [x] C ABI + shared library + Python SDK (`python/vdbpy`) + HTTP server
+      (auth intentionally deferred — see `docs/production-readiness.md`)
 
 Not yet implemented (future phases):
 

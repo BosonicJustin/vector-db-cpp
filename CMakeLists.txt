@@ -14,13 +14,14 @@ option(VDB_BUILD_TOOLS "Build benchmark/eval tools" ON)
 option(VDB_BUILD_EXAMPLES "Build examples" ON)
 option(VDB_BUILD_CLI "Build the interactive CLI" ON)
 option(VDB_BUILD_GUI "Build the graphical UI (vdb-gui; requires GLFW + OpenGL)" ON)
+option(VDB_BUILD_SHARED "Also build vdb as a shared library (for bindings, e.g. python/)" ON)
 option(VDB_SANITIZERS "Enable AddressSanitizer + UBSan for tests" OFF)
 option(VDB_NATIVE "Compile with -march=native for best local performance" ON)
 
 # ---------------------------------------------------------------------------
 # Core library
 # ---------------------------------------------------------------------------
-add_library(vdb
+set(VDB_SOURCES
   src/flat_index.cpp
   src/hnsw_index.cpp
   src/collection.cpp
@@ -30,7 +31,11 @@ add_library(vdb
   src/bert_tokenizer.cpp
   src/colbert.cpp
   src/multi_vector_index.cpp
+  src/bm25.cpp
+  src/capi.cpp
 )
+
+add_library(vdb ${VDB_SOURCES})
 target_include_directories(vdb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(vdb PUBLIC cxx_std_20)
 
@@ -43,6 +48,20 @@ if(MSVC)
   target_compile_options(vdb PRIVATE /W4)
 else()
   target_compile_options(vdb PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Shared variant: the binding surface (python/) loads this via ctypes.
+if(VDB_BUILD_SHARED)
+  add_library(vdb_shared SHARED ${VDB_SOURCES})
+  target_include_directories(vdb_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_features(vdb_shared PUBLIC cxx_std_20)
+  if(APPLE)
+    target_link_libraries(vdb_shared PUBLIC "-framework Accelerate")
+  endif()
+  if(NOT MSVC)
+    target_compile_options(vdb_shared PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  set_target_properties(vdb_shared PROPERTIES OUTPUT_NAME vdb)
 endif()
 
 # -march=native lets the compiler emit the best instructions for this machine

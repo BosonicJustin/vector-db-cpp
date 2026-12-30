@@ -21,6 +21,7 @@ add_executable(vdb_tests
   test_bert_tokenizer.cpp
   test_multi_vector_index.cpp
   test_colbert.cpp
+  test_bm25.cpp
 )
 target_link_libraries(vdb_tests PRIVATE vdb GTest::gtest_main)
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -12,6 +13,8 @@
 namespace {
 
 using vdb::MultiVectorIndex;
+using vdb::MvFilter;
+using vdb::MvMeta;
 
 // Independent naive MaxSim reference (not using the index's code path).
 float ref_maxsim(const std::vector<std::vector<float>>& q,
@@ -133,6 +136,151 @@ TEST(MultiVectorIndex, ParallelSearchMatchesSequential) {
     EXPECT_EQ(def[i].doc, seq[i].doc);
     EXPECT_FLOAT_EQ(def[i].score, seq[i].score);
   }
+}
+
+TEST(MultiVectorIndex, TombstoneDeleteAndRoundTrip) {
+  MultiVectorIndex idx(2);
+  idx.add_document({{1, 0}, {0, 1}}, {{"tier", "gold"}});
+  idx.add_document({{0, 1}}, {});
+  idx.add_document({{1, 1}}, {{"tier", "silver"}});
+  ASSERT_EQ(idx.num_docs(), 3u);
+  EXPECT_EQ(idx.num_alive(), 3u);
+
+  idx.remove(1);
+  EXPECT_FALSE(idx.alive(1));
+  EXPECT_TRUE(idx.alive(0));
+  EXPECT_TRUE(idx.alive(2));
+  EXPECT_EQ(idx.num_alive(), 2u);
+  idx.remove(999);  // out of range: no-op
+
+  const auto hits = idx.search({{1, 0}}, 5);
+  ASSERT_EQ(hits.size(), 2u);
+  EXPECT_EQ(hits[0].doc, 0u);
+  EXPECT_EQ(hits[1].doc, 2u);  // doc 1 tombstoned, never returned
+
+  // Tombstones + metadata survive a save/load round trip.
+  idx.save("/tmp/vdb_mv_tomb.idx");
+  auto back = MultiVectorIndex::load("/tmp/vdb_mv_tomb.idx");
+  EXPECT_EQ(back.num_docs(), 3u);
+  EXPECT_FALSE(back.alive(1));
+  EXPECT_EQ(back.num_alive(), 2u);
+  EXPECT_EQ(back.get_meta(0).at("tier"), "gold");
+  const auto hits2 = back.search({{1, 0}}, 5);
+  ASSERT_EQ(hits2.size(), 2u);
+  EXPECT_EQ(hits2[0].doc, 0u);
+  EXPECT_EQ(hits2[1].doc, 2u);
+}
+
+TEST(MultiVectorIndex, MetadataFiltering) {
+  MultiVectorIndex idx(2);
+  idx.add_document({{1, 0}}, {{"tier", "gold"}, {"lang", "en"}});
+  idx.add_document({{0, 1}}, {{"tier", "silver"}, {"lang", "fr"}});
+  idx.add_document({{1, 1}}, {{"lang", "en"}});
+  idx.add_document({{1, 0}}, {{"tier", "gold"}, {"year", "2024"}});
+
+  MvFilter eq;
+  eq.clauses.push_back({"tier", "gold", MvFilter::Op::kEq});
+  auto hits = idx.search({{1, 0}}, 10, 1, eq);
+  ASSERT_EQ(hits.size(), 2u);
+  EXPECT_EQ(hits[0].doc, 0u);
+  EXPECT_EQ(hits[1].doc, 3u);
+
+  eq.clauses[0] = {"tier", "gold", MvFilter::Op::kNe};
+  hits = idx.search({{1, 0}}, 10, 1, eq);
+  ASSERT_EQ(hits.size(), 2u);
+  EXPECT_EQ(hits[0].doc, 2u);  // score 1 (vector [1,1]·[1,0]) ranks first
+  EXPECT_EQ(hits[1].doc, 1u);  // score 0
+
+  MvFilter exists;
+  exists.clauses.push_back({"tier", "", MvFilter::Op::kExists});
+  EXPECT_EQ(idx.search({{1, 0}}, 10, 1, exists).size(), 3u);
+
+  MvFilter missing;
+  missing.clauses.push_back({"tier", "", MvFilter::Op::kMissing});
+  hits = idx.search({{1, 0}}, 10, 1, missing);
+  ASSERT_EQ(hits.size(), 1u);
+  EXPECT_EQ(hits[0].doc, 2u);
+
+  MvFilter gte;
+  gte.clauses.push_back({"year", "2023", MvFilter::Op::kGte});
+  hits = idx.search({{1, 0}}, 10, 1, gte);
+  ASSERT_EQ(hits.size(), 1u);
+  EXPECT_EQ(hits[0].doc, 3u);
+
+  // Conjunction: both clauses must hold.
+  MvFilter conj;
+  conj.clauses.push_back({"tier", "gold", MvFilter::Op::kEq});
+  conj.clauses.push_back({"lang", "en", MvFilter::Op::kEq});
+  hits = idx.search({{1, 0}}, 10, 1, conj);
+  ASSERT_EQ(hits.size(), 1u);
+  EXPECT_EQ(hits[0].doc, 0u);
+
+  // Unparseable numeric value never matches.
+  MvFilter bad;
+  bad.clauses.push_back({"lang", "1", MvFilter::Op::kGte});
+  EXPECT_TRUE(idx.search({{1, 0}}, 10, 1, bad).empty());
+}
+
+TEST(MultiVectorIndex, FilteredSearchParallelMatchesSequential) {
+  const std::size_t dim = 8, ndocs = 300;
+  std::mt19937 rng(11);
+  std::normal_distribution<float> nd(0.0f, 1.0f);
+  MultiVectorIndex idx(dim);
+  for (std::size_t d = 0; d < ndocs; ++d) {
+    std::vector<std::vector<float>> doc;
+    for (std::size_t t = 0; t < 1 + (rng() % 4); ++t) {
+      std::vector<float> v(dim);
+      for (auto& x : v) x = nd(rng);
+      doc.push_back(v);
+    }
+    MvMeta m{{"bucket", std::to_string(d % 3)},
+             {"rank", std::to_string(d)}};
+    idx.add_document(doc, m);
+  }
+  for (std::size_t d = 0; d < ndocs; d += 7) idx.remove(d);
+
+  std::vector<std::vector<float>> query(2, std::vector<float>(dim, 0.5f));
+  MvFilter f;
+  f.clauses.push_back({"bucket", "1", MvFilter::Op::kEq});
+  const auto seq = idx.search(query, 10, 1, f);
+  const auto par = idx.search(query, 10, 8, f);
+  ASSERT_EQ(seq.size(), par.size());
+  for (std::size_t i = 0; i < seq.size(); ++i) {
+    EXPECT_EQ(par[i].doc, seq[i].doc);
+    EXPECT_FLOAT_EQ(par[i].score, seq[i].score);
+  }
+  ASSERT_FALSE(seq.empty());
+  for (const auto& h : seq) {
+    EXPECT_EQ(idx.get_meta(h.doc).at("bucket"), "1");
+    EXPECT_TRUE(idx.alive(h.doc));
+  }
+}
+
+TEST(MultiVectorIndex, LoadsVersion1File) {
+  // Hand-build a V1 file (no liveness/metadata): 2 docs, dim 2.
+  std::ofstream out("/tmp/vdb_mv_v1.idx", std::ios::binary);
+  const char magic[8] = {'V', 'D', 'B', 'M', 'V', 'X', '1', '\0'};
+  const std::uint64_t dim = 2, nd = 2, tc = 3;
+  const std::uint64_t offsets[2] = {0, 2};
+  const std::uint64_t counts[2] = {2, 1};
+  const float data[6] = {1, 0, 0, 1, 1, 1};
+  out.write(magic, 8);
+  out.write(reinterpret_cast<const char*>(&dim), 8);
+  out.write(reinterpret_cast<const char*>(&nd), 8);
+  out.write(reinterpret_cast<const char*>(&tc), 8);
+  out.write(reinterpret_cast<const char*>(offsets), sizeof(offsets));
+  out.write(reinterpret_cast<const char*>(counts), sizeof(counts));
+  out.write(reinterpret_cast<const char*>(data), sizeof(data));
+  out.close();
+
+  auto idx = MultiVectorIndex::load("/tmp/vdb_mv_v1.idx");
+  EXPECT_EQ(idx.num_docs(), 2u);
+  EXPECT_EQ(idx.num_alive(), 2u);  // V1 = all alive
+  EXPECT_TRUE(idx.get_meta(0).empty());
+  const auto hits = idx.search({{1, 0}}, 2);
+  ASSERT_EQ(hits.size(), 2u);
+  EXPECT_EQ(hits[0].doc, 0u);
+  EXPECT_FLOAT_EQ(hits[0].score, 1.0f);
 }
 
 TEST(MultiVectorIndex, WrongDimThrows) {
